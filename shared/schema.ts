@@ -15,6 +15,8 @@ export const messages = pgTable("messages", {
   senderId: varchar("sender_id").notNull(),
   receiverId: varchar("receiver_id").notNull(),
   timestamp: timestamp("timestamp").defaultNow().notNull(),
+  imageUrl: text("image_url"),
+  messageType: varchar("message_type").default("text").notNull(),
 });
 
 export const insertUserSchema = createInsertSchema(users).pick({
@@ -26,6 +28,8 @@ export const insertMessageSchema = createInsertSchema(messages).pick({
   content: true,
   senderId: true,
   receiverId: true,
+  imageUrl: true,
+  messageType: true,
 });
 
 export type InsertUser = z.infer<typeof insertUserSchema>;

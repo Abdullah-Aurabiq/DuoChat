@@ -3,6 +3,10 @@ import { createServer, type Server } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
 import { insertMessageSchema } from "@shared/schema";
+import multer from "multer";
+import path from "path";
+import fs from "fs";
+import express from "express";
 
 interface ExtendedWebSocket extends WebSocket {
   userId?: string;
@@ -12,6 +16,35 @@ interface ExtendedWebSocket extends WebSocket {
 export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
   
+  // Create uploads directory if it doesn't exist
+  const uploadsDir = path.join(process.cwd(), 'uploads');
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+
+  // Configure multer for file uploads
+  const storage_multer = multer.diskStorage({
+    destination: (req, file, cb) => {
+      cb(null, uploadsDir);
+    },
+    filename: (req, file, cb) => {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+      cb(null, uniqueSuffix + path.extname(file.originalname));
+    }
+  });
+
+  const upload = multer({ 
+    storage: storage_multer,
+    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
+    fileFilter: (req, file, cb) => {
+      if (file.mimetype.startsWith('image/')) {
+        cb(null, true);
+      } else {
+        cb(new Error('Only image files are allowed'));
+      }
+    }
+  });
+
   // Create WebSocket server on a different path to avoid conflicts with Vite HMR
   const wss = new WebSocketServer({ 
     server: httpServer, 
@@ -21,6 +54,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   
   // Store active connections
   const connections = new Map<string, ExtendedWebSocket>();
+
+  // Serve uploaded files
+  app.use('/uploads', (req, res, next) => {
+    // Add headers for image files
+    res.setHeader('Content-Type', 'image/*');
+    next();
+  });
+  app.use('/uploads', express.static(uploadsDir));
 
   // API Routes
   app.get("/api/users", async (req, res) => {
@@ -63,6 +104,48 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(message);
     } catch (error) {
       res.status(400).json({ message: "Invalid message data" });
+    }
+  });
+
+  // Image upload endpoint
+  app.post("/api/upload", upload.single('image'), async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ message: "No file uploaded" });
+      }
+
+      const imageUrl = `/uploads/${req.file.filename}`;
+      const { senderId, receiverId } = req.body;
+
+      if (!senderId || !receiverId) {
+        return res.status(400).json({ message: "senderId and receiverId are required" });
+      }
+
+      // Create a message with the image
+      const messageData = {
+        content: "📷 Image",
+        senderId,
+        receiverId,
+        imageUrl,
+        messageType: "image"
+      };
+
+      const validatedMessage = insertMessageSchema.parse(messageData);
+      const message = await storage.createMessage(validatedMessage);
+
+      // Send message to recipient via WebSocket if connected
+      const recipientWs = connections.get(receiverId);
+      if (recipientWs && recipientWs.readyState === WebSocket.OPEN) {
+        recipientWs.send(JSON.stringify({
+          type: 'message',
+          data: message
+        }));
+      }
+
+      res.json(message);
+    } catch (error) {
+      console.error('Upload error:', error);
+      res.status(500).json({ message: "Upload failed" });
     }
   });
 

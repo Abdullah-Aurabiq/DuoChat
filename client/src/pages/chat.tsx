@@ -6,7 +6,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { User, Message } from "@shared/schema";
-import { Phone, Video, MoreVertical, Smile, Send, ArrowLeft } from "lucide-react";
+import { Phone, Video, MoreVertical, Smile, Send, ArrowLeft, Paperclip, Image as ImageIcon } from "lucide-react";
 import { useLocation } from "wouter";
 
 export default function Chat() {
@@ -15,9 +15,11 @@ export default function Chat() {
   const [otherUserTyping, setOtherUserTyping] = useState(false);
   const [otherUserStatus, setOtherUserStatus] = useState("offline");
   const [isConnected, setIsConnected] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout>();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [, setLocation] = useLocation();
@@ -55,6 +57,7 @@ export default function Chat() {
         content,
         senderId: currentUserId,
         receiverId: otherUserId,
+        messageType: "text"
       });
       return response.json();
     },
@@ -71,19 +74,61 @@ export default function Chat() {
     },
   });
 
+  // Upload image mutation
+  const uploadImageMutation = useMutation({
+    mutationFn: async (file: File) => {
+      const formData = new FormData();
+      formData.append('image', file);
+      formData.append('senderId', currentUserId);
+      formData.append('receiverId', otherUserId);
+
+      const response = await fetch('/api/upload', {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error('Upload failed');
+      }
+
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/messages"] });
+      setIsUploading(false);
+      toast({
+        title: "Success",
+        description: "Image uploaded successfully",
+      });
+    },
+    onError: () => {
+      setIsUploading(false);
+      toast({
+        title: "Error",
+        description: "Failed to upload image",
+        variant: "destructive",
+      });
+    },
+  });
+
   const currentUser = users?.find(u => u.id === currentUserId);
   const otherUser = users?.find(u => u.id === otherUserId);
 
   // WebSocket connection
   useEffect(() => {
+    if (!currentUserId) return;
+
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${protocol}//${window.location.host}/chat-ws`;
+    
+    console.log('Attempting to connect to WebSocket:', wsUrl);
     
     try {
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {
+        console.log('WebSocket connected successfully');
         setIsConnected(true);
         ws.send(JSON.stringify({
           type: 'auth',
@@ -94,6 +139,7 @@ export default function Chat() {
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
+          console.log('Received WebSocket message:', data);
           
           if (data.type === 'message') {
             queryClient.invalidateQueries({ queryKey: ["/api/messages"] });
@@ -109,18 +155,15 @@ export default function Chat() {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
+        console.log('WebSocket connection closed:', event.code, event.reason);
         setIsConnected(false);
         setOtherUserStatus("offline");
       };
 
-      ws.onerror = () => {
+      ws.onerror = (error) => {
+        console.error('WebSocket error:', error);
         setIsConnected(false);
-        toast({
-          title: "Connection Error",
-          description: "Failed to connect to chat server",
-          variant: "destructive",
-        });
       };
 
     } catch (error) {
@@ -132,7 +175,7 @@ export default function Chat() {
         wsRef.current.close();
       }
     };
-  }, [queryClient, toast]);
+  }, [currentUserId, queryClient, toast, otherUserId]);
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -164,6 +207,37 @@ export default function Chat() {
         }));
       }
     }, 1000);
+  };
+
+  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      if (file.size > 10 * 1024 * 1024) { // 10MB limit
+        toast({
+          title: "Error",
+          description: "File size must be less than 10MB",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      if (!file.type.startsWith('image/')) {
+        toast({
+          title: "Error", 
+          description: "Only image files are allowed",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      setIsUploading(true);
+      uploadImageMutation.mutate(file);
+    }
+    
+    // Reset the input value so the same file can be selected again
+    if (event.target) {
+      event.target.value = '';
+    }
   };
 
   const handleSendMessage = () => {
@@ -298,9 +372,24 @@ export default function Chat() {
                       : "bg-message-gray text-black rounded-bl-md"
                   }`}
                 >
-                  <p className="text-sm" data-testid="text-message-content">
-                    {message.content}
-                  </p>
+                  {message.messageType === "image" && message.imageUrl ? (
+                    <div className="space-y-2">
+                      <img 
+                        src={message.imageUrl} 
+                        alt="Uploaded image"
+                        className="max-w-full max-h-64 rounded-lg object-cover cursor-pointer hover:opacity-90"
+                        data-testid="img-message-image"
+                        onClick={() => window.open(message.imageUrl!, '_blank')}
+                      />
+                      <p className="text-sm opacity-75" data-testid="text-message-content">
+                        {message.content}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-sm" data-testid="text-message-content">
+                      {message.content}
+                    </p>
+                  )}
                   <p 
                     className={`text-xs mt-1 ${
                       isCurrentUser ? "text-blue-200" : "text-text-secondary"
@@ -339,6 +428,31 @@ export default function Chat() {
       {/* Message Input */}
       <footer className="bg-white border-t border-border-light px-4 py-3">
         <div className="flex items-end space-x-3">
+          {/* Hidden file input */}
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={handleFileSelect}
+            accept="image/*"
+            style={{ display: 'none' }}
+          />
+          
+          {/* Attachment button */}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isUploading || uploadImageMutation.isPending}
+            className="text-text-secondary hover:text-black p-3 rounded-full hover:bg-gray-100 transition-colors"
+            data-testid="button-attachment"
+          >
+            {isUploading ? (
+              <div className="w-5 h-5 animate-spin rounded-full border-2 border-text-secondary border-t-transparent" />
+            ) : (
+              <Paperclip className="w-5 h-5" />
+            )}
+          </Button>
+          
           <div className="flex-1 relative">
             <Textarea
               value={messageInput}
