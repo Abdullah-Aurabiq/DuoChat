@@ -49,11 +49,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Send message to recipient via WebSocket if connected
       const recipientWs = connections.get(validatedMessage.receiverId);
+      console.log(`Trying to send message to user ${validatedMessage.receiverId}, connection exists: ${recipientWs ? 'yes' : 'no'}`);
       if (recipientWs && recipientWs.readyState === WebSocket.OPEN) {
         recipientWs.send(JSON.stringify({
           type: 'message',
           data: message
         }));
+        console.log(`Message sent via WebSocket to user ${validatedMessage.receiverId}`);
+      } else {
+        console.log(`Cannot send WebSocket message - recipient not connected or connection closed`);
       }
       
       res.json(message);
@@ -64,6 +68,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // WebSocket connection handling
   wss.on('connection', (ws: ExtendedWebSocket, req) => {
+    console.log('New WebSocket connection established');
     ws.isAlive = true;
     
     ws.on('pong', () => {
@@ -77,6 +82,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (message.type === 'auth') {
           ws.userId = message.userId;
           connections.set(message.userId, ws);
+          console.log(`User ${message.userId} authenticated via WebSocket`);
           
           // Notify other users that this user is online
           connections.forEach((clientWs, clientId) => {

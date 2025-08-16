@@ -21,12 +21,12 @@ export class MemStorage implements IStorage {
     // Create two default users for the chat
     const user1: User = {
       id: "user1",
-      username: "You",
+      username: "Ebrahim",
       password: "password"
     };
     const user2: User = {
       id: "user2", 
-      username: "Sarah Johnson",
+      username: "Abdullah",
       password: "password"
     };
     
