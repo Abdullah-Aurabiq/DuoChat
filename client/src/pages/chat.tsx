@@ -6,10 +6,8 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { User, Message } from "@shared/schema";
-import { Phone, Video, MoreVertical, Smile, Send } from "lucide-react";
-
-const CURRENT_USER_ID = "user1";
-const OTHER_USER_ID = "user2";
+import { Phone, Video, MoreVertical, Smile, Send, ArrowLeft } from "lucide-react";
+import { useLocation } from "wouter";
 
 export default function Chat() {
   const [messageInput, setMessageInput] = useState("");
@@ -22,6 +20,23 @@ export default function Chat() {
   const typingTimeoutRef = useRef<NodeJS.Timeout>();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
+
+  // Get current user ID from localStorage or redirect to user selection
+  const currentUserId = localStorage.getItem("currentUserId");
+  
+  useEffect(() => {
+    if (!currentUserId) {
+      setLocation("/");
+      return;
+    }
+  }, [currentUserId, setLocation]);
+
+  if (!currentUserId) {
+    return null; // Will redirect
+  }
+
+  const otherUserId = currentUserId === "user1" ? "user2" : "user1";
 
   // Fetch users
   const { data: users } = useQuery<User[]>({
@@ -30,7 +45,7 @@ export default function Chat() {
 
   // Fetch messages
   const { data: messages = [] } = useQuery<Message[]>({
-    queryKey: ["/api/messages", CURRENT_USER_ID, OTHER_USER_ID],
+    queryKey: ["/api/messages", currentUserId, otherUserId],
   });
 
   // Send message mutation
@@ -38,8 +53,8 @@ export default function Chat() {
     mutationFn: async (content: string) => {
       const response = await apiRequest("POST", "/api/messages", {
         content,
-        senderId: CURRENT_USER_ID,
-        receiverId: OTHER_USER_ID,
+        senderId: currentUserId,
+        receiverId: otherUserId,
       });
       return response.json();
     },
@@ -56,13 +71,13 @@ export default function Chat() {
     },
   });
 
-  const currentUser = users?.find(u => u.id === CURRENT_USER_ID);
-  const otherUser = users?.find(u => u.id === OTHER_USER_ID);
+  const currentUser = users?.find(u => u.id === currentUserId);
+  const otherUser = users?.find(u => u.id === otherUserId);
 
   // WebSocket connection
   useEffect(() => {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    const wsUrl = `${protocol}//${window.location.host}/chat-ws`;
     
     try {
       const ws = new WebSocket(wsUrl);
@@ -72,7 +87,7 @@ export default function Chat() {
         setIsConnected(true);
         ws.send(JSON.stringify({
           type: 'auth',
-          userId: CURRENT_USER_ID
+          userId: currentUserId
         }));
       };
 
@@ -85,7 +100,7 @@ export default function Chat() {
           } else if (data.type === 'typing') {
             setOtherUserTyping(data.isTyping);
           } else if (data.type === 'user_status') {
-            if (data.userId === OTHER_USER_ID) {
+            if (data.userId === otherUserId) {
               setOtherUserStatus(data.status);
             }
           }
@@ -130,7 +145,7 @@ export default function Chat() {
       setIsTyping(true);
       wsRef.current.send(JSON.stringify({
         type: 'typing',
-        recipientId: OTHER_USER_ID,
+        recipientId: otherUserId,
         isTyping: true
       }));
     }
@@ -144,7 +159,7 @@ export default function Chat() {
         setIsTyping(false);
         wsRef.current.send(JSON.stringify({
           type: 'typing',
-          recipientId: OTHER_USER_ID,
+          recipientId: otherUserId,
           isTyping: false
         }));
       }
@@ -161,7 +176,7 @@ export default function Chat() {
         setIsTyping(false);
         wsRef.current.send(JSON.stringify({
           type: 'typing',
-          recipientId: OTHER_USER_ID,
+          recipientId: otherUserId,
           isTyping: false
         }));
       }
@@ -192,6 +207,18 @@ export default function Chat() {
       {/* Header */}
       <header className="bg-white border-b border-border-light px-4 py-3 flex items-center justify-between shadow-sm">
         <div className="flex items-center space-x-3">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              localStorage.removeItem("currentUserId");
+              setLocation("/");
+            }}
+            className="text-text-secondary hover:text-black p-2 mr-2"
+            data-testid="button-back-to-user-select"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </Button>
           <Avatar className="w-10 h-10">
             <AvatarFallback className="bg-ios-blue text-white text-sm">
               {otherUser?.username.slice(0, 2).toUpperCase() || "SJ"}
@@ -246,7 +273,7 @@ export default function Chat() {
       <main className="flex-1 overflow-y-auto px-4 py-2 bg-gray-50 messages-scroll">
         <div className="space-y-2">
           {messages.map((message) => {
-            const isCurrentUser = message.senderId === CURRENT_USER_ID;
+            const isCurrentUser = message.senderId === currentUserId;
             
             return (
               <div

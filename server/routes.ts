@@ -12,8 +12,12 @@ interface ExtendedWebSocket extends WebSocket {
 export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
   
-  // Create WebSocket server
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+  // Create WebSocket server on a different path to avoid conflicts with Vite HMR
+  const wss = new WebSocketServer({ 
+    server: httpServer, 
+    path: '/chat-ws',
+    perMessageDeflate: false
+  });
   
   // Store active connections
   const connections = new Map<string, ExtendedWebSocket>();
