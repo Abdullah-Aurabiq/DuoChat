@@ -5,8 +5,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
-import { User, Message } from "@shared/schema";
-import { Phone, Video, MoreVertical, Smile, Send, ArrowLeft, Paperclip, Image as ImageIcon } from "lucide-react";
+import { User, Message, Call } from "@shared/schema";
+import { Phone, Video, MoreVertical, Smile, Send, ArrowLeft, Paperclip, Mic, Settings } from "lucide-react";
+import { CallModal } from "@/components/CallModal";
+import { VoiceRecorder } from "@/components/VoiceRecorder";
+import { ProfilePictureUpload } from "@/components/ProfilePictureUpload";
+import { VoiceMessage } from "@/components/VoiceMessage";
 import { useLocation } from "wouter";
 
 export default function Chat() {
@@ -16,6 +20,10 @@ export default function Chat() {
   const [otherUserStatus, setOtherUserStatus] = useState("offline");
   const [isConnected, setIsConnected] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [showVoiceRecorder, setShowVoiceRecorder] = useState(false);
+  const [showProfileUpload, setShowProfileUpload] = useState(false);
+  const [currentCall, setCurrentCall] = useState<Call | null>(null);
+  const [isIncomingCall, setIsIncomingCall] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout>();
@@ -111,6 +119,140 @@ export default function Chat() {
     },
   });
 
+  // Upload voice message mutation
+  const uploadVoiceMutation = useMutation({
+    mutationFn: async ({ audioBlob, duration }: { audioBlob: Blob; duration: number }) => {
+      const formData = new FormData();
+      formData.append('voice', audioBlob, 'voice-message.webm');
+      formData.append('senderId', currentUserId);
+      formData.append('receiverId', otherUserId);
+      formData.append('duration', duration.toString());
+
+      const response = await fetch('/api/upload-voice', {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error('Voice upload failed');
+      }
+
+      return response.json();
+    },
+    onSuccess: () => {
+      setShowVoiceRecorder(false);
+      toast({
+        title: "Success",
+        description: "Voice message sent",
+      });
+    },
+    onError: (error) => {
+      console.error('Voice upload error:', error);
+      toast({
+        title: "Error",
+        description: "Failed to send voice message",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Upload profile picture mutation
+  const uploadProfileMutation = useMutation({
+    mutationFn: async (file: File) => {
+      const formData = new FormData();
+      formData.append('profilePicture', file);
+      formData.append('userId', currentUserId);
+
+      const response = await fetch('/api/upload-profile-picture', {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error('Profile picture upload failed');
+      }
+
+      return response.json();
+    },
+    onSuccess: () => {
+      setShowProfileUpload(false);
+      queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      toast({
+        title: "Success",
+        description: "Profile picture updated",
+      });
+    },
+    onError: (error) => {
+      console.error('Profile picture upload error:', error);
+      toast({
+        title: "Error",
+        description: "Failed to update profile picture",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Create call mutation
+  const createCallMutation = useMutation({
+    mutationFn: async (callType: "voice" | "video") => {
+      const response = await fetch('/api/calls', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          callerId: currentUserId,
+          receiverId: otherUserId,
+          callType,
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to create call');
+      }
+
+      return response.json();
+    },
+    onSuccess: (call) => {
+      setCurrentCall(call);
+      setIsIncomingCall(false);
+    },
+    onError: (error) => {
+      console.error('Create call error:', error);
+      toast({
+        title: "Error",
+        description: "Failed to start call",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Update call status mutation
+  const updateCallMutation = useMutation({
+    mutationFn: async ({ callId, status, duration }: { callId: string; status: string; duration?: string }) => {
+      const response = await fetch(`/api/calls/${callId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ status, duration }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to update call');
+      }
+
+      return response.json();
+    },
+    onSuccess: () => {
+      setCurrentCall(null);
+      setIsIncomingCall(false);
+    },
+    onError: (error) => {
+      console.error('Update call error:', error);
+    },
+  });
+
   const currentUser = users?.find(u => u.id === currentUserId);
   const otherUser = users?.find(u => u.id === otherUserId);
 
@@ -148,6 +290,24 @@ export default function Chat() {
           } else if (data.type === 'user_status') {
             if (data.userId === otherUserId) {
               setOtherUserStatus(data.status);
+            }
+          } else if (data.type === 'incoming_call') {
+            setCurrentCall(data.data);
+            setIsIncomingCall(true);
+            toast({
+              title: "Incoming Call",
+              description: `${otherUser?.username} is calling you`,
+            });
+          } else if (data.type === 'call_status_updated') {
+            if (data.data.status === 'ended' || data.data.status === 'rejected') {
+              setCurrentCall(null);
+              setIsIncomingCall(false);
+            } else {
+              setCurrentCall(data.data);
+            }
+          } else if (data.type === 'user_profile_updated') {
+            if (data.userId === otherUserId || data.userId === currentUserId) {
+              queryClient.invalidateQueries({ queryKey: ["/api/users"] });
             }
           }
         } catch (error) {
@@ -276,6 +436,59 @@ export default function Chat() {
     });
   };
 
+  // Call handlers
+  const handleVoiceCall = () => {
+    createCallMutation.mutate("voice");
+  };
+
+  const handleVideoCall = () => {
+    createCallMutation.mutate("video");
+  };
+
+  const handleAcceptCall = () => {
+    if (currentCall) {
+      updateCallMutation.mutate({ 
+        callId: currentCall.id, 
+        status: "active" 
+      });
+    }
+  };
+
+  const handleRejectCall = () => {
+    if (currentCall) {
+      updateCallMutation.mutate({ 
+        callId: currentCall.id, 
+        status: "rejected" 
+      });
+    }
+  };
+
+  const handleEndCall = () => {
+    if (currentCall) {
+      updateCallMutation.mutate({ 
+        callId: currentCall.id, 
+        status: "ended" 
+      });
+    }
+  };
+
+  const handleMute = (muted: boolean) => {
+    console.log('Mute toggled:', muted);
+  };
+
+  const handleVideoToggle = (enabled: boolean) => {
+    console.log('Video toggled:', enabled);
+  };
+
+  // Voice message and profile handlers
+  const handleSendVoiceMessage = (audioBlob: Blob, duration: number) => {
+    uploadVoiceMutation.mutate({ audioBlob, duration });
+  };
+
+  const handleProfilePictureUpload = (file: File) => {
+    uploadProfileMutation.mutate(file);
+  };
+
   return (
     <div className="flex flex-col h-screen bg-white font-system">
       {/* Header */}
@@ -293,10 +506,21 @@ export default function Chat() {
           >
             <ArrowLeft className="w-5 h-5" />
           </Button>
-          <Avatar className="w-10 h-10">
-            <AvatarFallback className="bg-ios-blue text-white text-sm">
-              {otherUser?.username.slice(0, 2).toUpperCase() || "SJ"}
-            </AvatarFallback>
+          <Avatar 
+            className="w-10 h-10 cursor-pointer"
+            onClick={() => setShowProfileUpload(true)}
+          >
+            {otherUser?.profilePictureUrl ? (
+              <img 
+                src={otherUser.profilePictureUrl} 
+                alt={otherUser.username}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <AvatarFallback className="bg-ios-blue text-white text-sm">
+                {otherUser?.username.slice(0, 2).toUpperCase() || "SJ"}
+              </AvatarFallback>
+            )}
           </Avatar>
           <div>
             <h1 className="font-medium text-black" data-testid="text-other-user-name">
@@ -313,6 +537,8 @@ export default function Chat() {
             size="sm" 
             className="text-text-secondary hover:text-black p-2"
             data-testid="button-video-call"
+            onClick={handleVideoCall}
+            disabled={createCallMutation.isPending || !!currentCall}
           >
             <Video className="w-5 h-5" />
           </Button>
@@ -321,6 +547,8 @@ export default function Chat() {
             size="sm" 
             className="text-text-secondary hover:text-black p-2"
             data-testid="button-voice-call"
+            onClick={handleVoiceCall}
+            disabled={createCallMutation.isPending || !!currentCall}
           >
             <Phone className="w-5 h-5" />
           </Button>
@@ -359,9 +587,17 @@ export default function Chat() {
               >
                 {!isCurrentUser && (
                   <Avatar className="w-8 h-8 flex-shrink-0">
-                    <AvatarFallback className="bg-message-gray text-gray-600 text-xs">
-                      {otherUser?.username.slice(0, 2).toUpperCase() || "SJ"}
-                    </AvatarFallback>
+                    {otherUser?.profilePictureUrl ? (
+                      <img 
+                        src={otherUser.profilePictureUrl} 
+                        alt={otherUser.username}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <AvatarFallback className="bg-message-gray text-gray-600 text-xs">
+                        {otherUser?.username.slice(0, 2).toUpperCase() || "SJ"}
+                      </AvatarFallback>
+                    )}
                   </Avatar>
                 )}
                 
@@ -385,6 +621,12 @@ export default function Chat() {
                         {message.content}
                       </p>
                     </div>
+                  ) : message.messageType === "voice" && message.voiceUrl ? (
+                    <VoiceMessage
+                      voiceUrl={message.voiceUrl}
+                      duration={message.duration || "0"}
+                      isCurrentUser={isCurrentUser}
+                    />
                   ) : (
                     <p className="text-sm" data-testid="text-message-content">
                       {message.content}
@@ -407,9 +649,17 @@ export default function Chat() {
           {otherUserTyping && (
             <div className="flex items-end space-x-2 max-w-xs" data-testid="typing-indicator">
               <Avatar className="w-8 h-8 flex-shrink-0">
-                <AvatarFallback className="bg-message-gray text-gray-600 text-xs">
-                  {otherUser?.username.slice(0, 2).toUpperCase() || "SJ"}
-                </AvatarFallback>
+                {otherUser?.profilePictureUrl ? (
+                  <img 
+                    src={otherUser.profilePictureUrl} 
+                    alt={otherUser.username}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <AvatarFallback className="bg-message-gray text-gray-600 text-xs">
+                    {otherUser?.username.slice(0, 2).toUpperCase() || "SJ"}
+                  </AvatarFallback>
+                )}
               </Avatar>
               <div className="bg-message-gray rounded-2xl rounded-bl-md px-4 py-3">
                 <div className="flex space-x-1">
@@ -453,6 +703,17 @@ export default function Chat() {
             )}
           </Button>
           
+          {/* Voice recording button */}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setShowVoiceRecorder(true)}
+            className="text-text-secondary hover:text-black p-3 rounded-full hover:bg-gray-100 transition-colors"
+            data-testid="button-voice-recording"
+          >
+            <Mic className="w-5 h-5" />
+          </Button>
+          
           <div className="flex-1 relative">
             <Textarea
               value={messageInput}
@@ -487,6 +748,40 @@ export default function Chat() {
           </Button>
         </div>
       </footer>
+
+      {/* Call Modal */}
+      {currentCall && (
+        <CallModal
+          call={currentCall}
+          currentUser={currentUser!}
+          otherUser={otherUser!}
+          isIncomingCall={isIncomingCall}
+          onAccept={handleAcceptCall}
+          onReject={handleRejectCall}
+          onEndCall={handleEndCall}
+          onMute={handleMute}
+          onVideoToggle={handleVideoToggle}
+        />
+      )}
+
+      {/* Voice Recorder Modal */}
+      {showVoiceRecorder && (
+        <VoiceRecorder
+          onClose={() => setShowVoiceRecorder(false)}
+          onSend={handleSendVoiceMessage}
+          isUploading={uploadVoiceMutation.isPending}
+        />
+      )}
+
+      {/* Profile Picture Upload Modal */}
+      {showProfileUpload && (
+        <ProfilePictureUpload
+          onClose={() => setShowProfileUpload(false)}
+          onUpload={handleProfilePictureUpload}
+          isUploading={uploadProfileMutation.isPending}
+          currentUser={currentUser}
+        />
+      )}
     </div>
   );
 }

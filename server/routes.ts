@@ -22,8 +22,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
 
-  // Configure multer for file uploads
-  const storage_multer = multer.diskStorage({
+  // Create voice uploads directory if it doesn't exist
+  const voiceUploadsDir = path.join(uploadsDir, 'voice');
+  if (!fs.existsSync(voiceUploadsDir)) {
+    fs.mkdirSync(voiceUploadsDir, { recursive: true });
+  }
+
+  // Configure multer for image uploads
+  const imageStorage = multer.diskStorage({
     destination: (req, file, cb) => {
       cb(null, uploadsDir);
     },
@@ -33,14 +39,37 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  const upload = multer({ 
-    storage: storage_multer,
+  const imageUpload = multer({ 
+    storage: imageStorage,
     limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
     fileFilter: (req, file, cb) => {
       if (file.mimetype.startsWith('image/')) {
         cb(null, true);
       } else {
         cb(new Error('Only image files are allowed'));
+      }
+    }
+  });
+
+  // Configure multer for voice uploads
+  const voiceStorage = multer.diskStorage({
+    destination: (req, file, cb) => {
+      cb(null, voiceUploadsDir);
+    },
+    filename: (req, file, cb) => {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+      cb(null, uniqueSuffix + path.extname(file.originalname));
+    }
+  });
+
+  const voiceUpload = multer({ 
+    storage: voiceStorage,
+    limits: { fileSize: 25 * 1024 * 1024 }, // 25MB limit
+    fileFilter: (req, file, cb) => {
+      if (file.mimetype.startsWith('audio/') || file.mimetype === 'video/webm') {
+        cb(null, true);
+      } else {
+        cb(new Error('Only audio files are allowed'));
       }
     }
   });
@@ -56,12 +85,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const connections = new Map<string, ExtendedWebSocket>();
 
   // Serve uploaded files
-  app.use('/uploads', (req, res, next) => {
-    // Add headers for image files
-    res.setHeader('Content-Type', 'image/*');
-    next();
-  });
   app.use('/uploads', express.static(uploadsDir));
+  app.use('/uploads/voice', express.static(voiceUploadsDir));
 
   // API Routes
   app.get("/api/users", async (req, res) => {
@@ -108,7 +133,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Image upload endpoint
-  app.post("/api/upload", upload.single('image'), async (req, res) => {
+  app.post("/api/upload", imageUpload.single('image'), async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({ message: "No file uploaded" });
@@ -149,6 +174,160 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Voice message upload endpoint
+  app.post("/api/upload-voice", voiceUpload.single('voice'), async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ message: "No voice file uploaded" });
+      }
+
+      const voiceUrl = `/uploads/voice/${req.file.filename}`;
+      const { senderId, receiverId, duration } = req.body;
+
+      if (!senderId || !receiverId) {
+        return res.status(400).json({ message: "senderId and receiverId are required" });
+      }
+
+      // Create a voice message
+      const messageData = {
+        content: "🎤 Voice message",
+        senderId,
+        receiverId,
+        voiceUrl,
+        duration: duration || null,
+        messageType: "voice"
+      };
+
+      const validatedMessage = insertMessageSchema.parse(messageData);
+      const message = await storage.createMessage(validatedMessage);
+
+      // Send message to recipient via WebSocket
+      const recipientWs = connections.get(receiverId);
+      if (recipientWs && recipientWs.readyState === WebSocket.OPEN) {
+        recipientWs.send(JSON.stringify({
+          type: 'message',
+          data: message
+        }));
+      }
+
+      res.json(message);
+    } catch (error) {
+      console.error('Voice upload error:', error);
+      res.status(500).json({ message: "Voice upload failed" });
+    }
+  });
+
+  // Profile picture upload endpoint
+  app.post("/api/upload-profile-picture", imageUpload.single('profilePicture'), async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ message: "No profile picture uploaded" });
+      }
+
+      const profilePictureUrl = `/uploads/${req.file.filename}`;
+      const { userId } = req.body;
+
+      if (!userId) {
+        return res.status(400).json({ message: "userId is required" });
+      }
+
+      const updatedUser = await storage.updateUserProfilePicture(userId, profilePictureUrl);
+      
+      // Notify all connected users about profile picture update
+      connections.forEach((ws) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({
+            type: 'user_profile_updated',
+            userId: userId,
+            profilePicture: profilePictureUrl
+          }));
+        }
+      });
+
+      res.json({ user: updatedUser });
+    } catch (error) {
+      console.error('Profile picture upload error:', error);
+      res.status(500).json({ message: "Profile picture upload failed" });
+    }
+  });
+
+  // Call endpoints
+  app.post("/api/calls", async (req, res) => {
+    try {
+      const { callerId, receiverId, callType } = req.body;
+      
+      if (!callerId || !receiverId || !callType) {
+        return res.status(400).json({ message: "callerId, receiverId, and callType are required" });
+      }
+
+      const callData = {
+        callerId,
+        receiverId,
+        callType, // "voice" or "video"
+        status: "ringing"
+      };
+
+      const call = await storage.createCall(callData);
+
+      // Send call notification to recipient via WebSocket
+      const recipientWs = connections.get(receiverId);
+      if (recipientWs && recipientWs.readyState === WebSocket.OPEN) {
+        recipientWs.send(JSON.stringify({
+          type: 'incoming_call',
+          data: call
+        }));
+      }
+
+      res.json(call);
+    } catch (error) {
+      console.error('Create call error:', error);
+      res.status(500).json({ message: "Failed to create call" });
+    }
+  });
+
+  app.put("/api/calls/:callId", async (req, res) => {
+    try {
+      const { callId } = req.params;
+      const { status, duration } = req.body;
+
+      if (!status) {
+        return res.status(400).json({ message: "status is required" });
+      }
+
+      const endTime = (status === "ended" || status === "rejected") ? new Date() : undefined;
+      const call = await storage.updateCallStatus(callId, status, endTime, duration);
+
+      // Notify both users about call status update
+      const callerWs = connections.get(call.callerId);
+      const receiverWs = connections.get(call.receiverId);
+
+      [callerWs, receiverWs].forEach((ws) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({
+            type: 'call_status_updated',
+            data: call
+          }));
+        }
+      });
+
+      res.json(call);
+    } catch (error) {
+      console.error('Update call error:', error);
+      res.status(500).json({ message: "Failed to update call" });
+    }
+  });
+
+  app.get("/api/calls/:userId", async (req, res) => {
+    try {
+      const { userId } = req.params;
+      const calls = await storage.getCalls(userId);
+      res.json(calls);
+    } catch (error) {
+      console.error('Get calls error:', error);
+      res.status(500).json({ message: "Failed to get calls" });
+    }
+  });
+
   // WebSocket connection handling
   wss.on('connection', (ws: ExtendedWebSocket, req) => {
     console.log('New WebSocket connection established');
@@ -185,6 +364,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
               type: 'typing',
               userId: ws.userId,
               isTyping: message.isTyping
+            }));
+          }
+        } else if (message.type === 'call_signal') {
+          // Forward WebRTC signaling data for video/voice calls
+          const recipientWs = connections.get(message.recipientId);
+          if (recipientWs && recipientWs.readyState === WebSocket.OPEN) {
+            recipientWs.send(JSON.stringify({
+              type: 'call_signal',
+              senderId: ws.userId,
+              signal: message.signal
             }));
           }
         }
