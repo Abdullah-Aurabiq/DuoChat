@@ -39,14 +39,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  const imageUpload = multer({ 
+  const mediaUpload = multer({ 
     storage: imageStorage,
-    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
+    limits: { fileSize: 100 * 1024 * 1024 }, // 100MB limit for videos
     fileFilter: (req, file, cb) => {
-      if (file.mimetype.startsWith('image/')) {
+      if (file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/')) {
         cb(null, true);
       } else {
-        cb(new Error('Only image files are allowed'));
+        cb(new Error('Only image and video files are allowed'));
       }
     }
   });
@@ -132,27 +132,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Image upload endpoint
-  app.post("/api/upload", imageUpload.single('image'), async (req, res) => {
+  // Media upload endpoint (images and videos)
+  app.post("/api/upload", mediaUpload.single('file'), async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({ message: "No file uploaded" });
       }
 
-      const imageUrl = `/uploads/${req.file.filename}`;
-      const { senderId, receiverId } = req.body;
+      const fileUrl = `/uploads/${req.file.filename}`;
+      const { senderId, receiverId, caption } = req.body;
 
       if (!senderId || !receiverId) {
         return res.status(400).json({ message: "senderId and receiverId are required" });
       }
 
-      // Create a message with the image
+      const isImage = req.file.mimetype.startsWith('image/');
+      const isVideo = req.file.mimetype.startsWith('video/');
+      
+      // Create a message with the media
       const messageData = {
-        content: "📷 Image",
+        content: caption || (isImage ? "📷 Image" : "🎬 Video"),
         senderId,
         receiverId,
-        imageUrl,
-        messageType: "image"
+        imageUrl: isImage ? fileUrl : null,
+        videoUrl: isVideo ? fileUrl : null,
+        messageType: isImage ? "image" : "video"
       };
 
       const validatedMessage = insertMessageSchema.parse(messageData);
@@ -217,8 +221,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Profile picture upload endpoint
-  app.post("/api/upload-profile-picture", imageUpload.single('profilePicture'), async (req, res) => {
+  // Profile picture upload endpoint  
+  app.post("/api/upload-profile-picture", mediaUpload.single('profilePicture'), async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({ message: "No profile picture uploaded" });

@@ -17,9 +17,10 @@ export const messages = pgTable("messages", {
   receiverId: varchar("receiver_id").notNull(),
   timestamp: timestamp("timestamp").defaultNow().notNull(),
   imageUrl: text("image_url"),
+  videoUrl: text("video_url"),
   voiceUrl: text("voice_url"),
-  duration: text("duration"), // for voice messages
-  messageType: varchar("message_type").default("text").notNull(), // "text", "image", "voice", "call", "video_call"
+  duration: text("duration"), // for voice/video messages
+  messageType: varchar("message_type").default("text").notNull(), // "text", "image", "voice", "video", "call", "video_call"
 });
 
 export const calls = pgTable("calls", {
@@ -44,6 +45,7 @@ export const insertMessageSchema = createInsertSchema(messages).pick({
   senderId: true,
   receiverId: true,
   imageUrl: true,
+  videoUrl: true,
   voiceUrl: true,
   duration: true,
   messageType: true,

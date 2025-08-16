@@ -11,6 +11,8 @@ import { CallModal } from "@/components/CallModal";
 import { VoiceRecorder } from "@/components/VoiceRecorder";
 import { ProfilePictureUpload } from "@/components/ProfilePictureUpload";
 import { VoiceMessage } from "@/components/VoiceMessage";
+import { AttachmentModal } from "@/components/AttachmentModal";
+import { MediaViewer } from "@/components/MediaViewer";
 import { useLocation } from "wouter";
 
 export default function Chat() {
@@ -22,12 +24,23 @@ export default function Chat() {
   const [isUploading, setIsUploading] = useState(false);
   const [showVoiceRecorder, setShowVoiceRecorder] = useState(false);
   const [showProfileUpload, setShowProfileUpload] = useState(false);
+  const [showAttachmentModal, setShowAttachmentModal] = useState(false);
+  const [mediaViewer, setMediaViewer] = useState<{
+    isOpen: boolean;
+    url: string;
+    type: "image" | "video";
+    caption?: string;
+  }>({
+    isOpen: false,
+    url: "",
+    type: "image",
+    caption: ""
+  });
   const [currentCall, setCurrentCall] = useState<Call | null>(null);
   const [isIncomingCall, setIsIncomingCall] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout>();
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [, setLocation] = useLocation();
@@ -82,13 +95,16 @@ export default function Chat() {
     },
   });
 
-  // Upload image mutation
-  const uploadImageMutation = useMutation({
-    mutationFn: async (file: File) => {
+  // Upload media mutation (images and videos)
+  const uploadMediaMutation = useMutation({
+    mutationFn: async ({ file, caption }: { file: File; caption?: string }) => {
       const formData = new FormData();
-      formData.append('image', file);
+      formData.append('file', file);
       formData.append('senderId', currentUserId);
       formData.append('receiverId', otherUserId);
+      if (caption) {
+        formData.append('caption', caption);
+      }
 
       const response = await fetch('/api/upload', {
         method: 'POST',
@@ -106,14 +122,14 @@ export default function Chat() {
       setIsUploading(false);
       toast({
         title: "Success",
-        description: "Image uploaded successfully",
+        description: "Media uploaded successfully",
       });
     },
     onError: () => {
       setIsUploading(false);
       toast({
         title: "Error",
-        description: "Failed to upload image",
+        description: "Failed to upload media",
         variant: "destructive",
       });
     },
@@ -369,35 +385,36 @@ export default function Chat() {
     }, 1000);
   };
 
-  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      if (file.size > 10 * 1024 * 1024) { // 10MB limit
-        toast({
-          title: "Error",
-          description: "File size must be less than 10MB",
-          variant: "destructive",
-        });
-        return;
-      }
+  const handleSendMedia = (file: File, caption?: string) => {
+    setIsUploading(true);
+    uploadMediaMutation.mutate({ file, caption });
+  };
 
-      if (!file.type.startsWith('image/')) {
-        toast({
-          title: "Error", 
-          description: "Only image files are allowed",
-          variant: "destructive",
-        });
-        return;
-      }
+  const handleImageClick = (imageUrl: string, caption?: string) => {
+    setMediaViewer({
+      isOpen: true,
+      url: imageUrl,
+      type: "image",
+      caption: caption
+    });
+  };
 
-      setIsUploading(true);
-      uploadImageMutation.mutate(file);
-    }
-    
-    // Reset the input value so the same file can be selected again
-    if (event.target) {
-      event.target.value = '';
-    }
+  const handleVideoClick = (videoUrl: string, caption?: string) => {
+    setMediaViewer({
+      isOpen: true,
+      url: videoUrl,
+      type: "video",
+      caption: caption
+    });
+  };
+
+  const handleCloseMediaViewer = () => {
+    setMediaViewer({
+      isOpen: false,
+      url: "",
+      type: "image",
+      caption: ""
+    });
   };
 
   const handleSendMessage = () => {
@@ -425,6 +442,23 @@ export default function Chat() {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSendMessage();
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith('image/')) {
+        const file = items[i].getAsFile();
+        if (file) {
+          e.preventDefault();
+          setShowAttachmentModal(true);
+          // We'll handle the pasted file in the AttachmentModal's paste handler
+        }
+        break;
+      }
     }
   };
 
@@ -613,13 +647,30 @@ export default function Chat() {
                       <img 
                         src={message.imageUrl} 
                         alt="Uploaded image"
-                        className="max-w-full max-h-64 rounded-lg object-cover cursor-pointer hover:opacity-90"
+                        className="max-w-full max-h-64 rounded-lg object-cover cursor-pointer hover:opacity-90 transition-opacity"
                         data-testid="img-message-image"
-                        onClick={() => window.open(message.imageUrl!, '_blank')}
+                        onClick={() => handleImageClick(message.imageUrl!, message.content)}
                       />
-                      <p className="text-sm opacity-75" data-testid="text-message-content">
-                        {message.content}
-                      </p>
+                      {message.content !== "📷 Image" && (
+                        <p className="text-sm opacity-75" data-testid="text-message-content">
+                          {message.content}
+                        </p>
+                      )}
+                    </div>
+                  ) : message.messageType === "video" && message.videoUrl ? (
+                    <div className="space-y-2">
+                      <video 
+                        src={message.videoUrl}
+                        className="max-w-full max-h-64 rounded-lg object-cover cursor-pointer"
+                        controls
+                        data-testid="video-message"
+                        onClick={() => handleVideoClick(message.videoUrl!, message.content)}
+                      />
+                      {message.content !== "🎬 Video" && (
+                        <p className="text-sm opacity-75" data-testid="text-message-content">
+                          {message.content}
+                        </p>
+                      )}
                     </div>
                   ) : message.messageType === "voice" && message.voiceUrl ? (
                     <VoiceMessage
@@ -678,21 +729,12 @@ export default function Chat() {
       {/* Message Input */}
       <footer className="bg-white border-t border-border-light px-4 py-3">
         <div className="flex items-end space-x-3">
-          {/* Hidden file input */}
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handleFileSelect}
-            accept="image/*"
-            style={{ display: 'none' }}
-          />
-          
           {/* Attachment button */}
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={isUploading || uploadImageMutation.isPending}
+            onClick={() => setShowAttachmentModal(true)}
+            disabled={isUploading || uploadMediaMutation.isPending}
             className="text-text-secondary hover:text-black p-3 rounded-full hover:bg-gray-100 transition-colors"
             data-testid="button-attachment"
           >
@@ -722,7 +764,8 @@ export default function Chat() {
                 handleTyping();
               }}
               onKeyDown={handleKeyDown}
-              placeholder="Type a message..."
+              onPaste={handlePaste}
+              placeholder="Type a message or paste an image..."
               className="resize-none rounded-2xl bg-gray-100 border-0 px-4 py-3 pr-12 text-sm focus:outline-none focus:ring-2 focus:ring-ios-blue focus:bg-white transition-all max-h-32 min-h-[48px]"
               rows={1}
               data-testid="input-message"
@@ -782,6 +825,22 @@ export default function Chat() {
           currentUser={currentUser}
         />
       )}
+
+      {/* Attachment Modal */}
+      <AttachmentModal
+        isOpen={showAttachmentModal}
+        onClose={() => setShowAttachmentModal(false)}
+        onSendMedia={handleSendMedia}
+      />
+
+      {/* Media Viewer */}
+      <MediaViewer
+        isOpen={mediaViewer.isOpen}
+        onClose={handleCloseMediaViewer}
+        mediaUrl={mediaViewer.url}
+        mediaType={mediaViewer.type}
+        caption={mediaViewer.caption}
+      />
     </div>
   );
 }
